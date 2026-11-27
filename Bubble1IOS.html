@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bubble</title>
+</head>
+<body>
+<p id="status">Loading game...</p>
+<script>
+(async () => {
+  try {
+    const response = await fetch('./config.json', {cache: 'no-store'});
+    if (!response.ok) throw new Error('Configuration unavailable');
+    const config = await response.json();
+    const url = new URL(config.Bubble1IOS);
+    if (url.protocol !== 'https:') throw new Error('Invalid game URL');
+    window.location.replace(url.href);
+  } catch (error) {
+    document.getElementById('status').textContent = 'Unable to load the game. Please try again later.';
+  }
+})();
+</script>
+</body>
+</html>
