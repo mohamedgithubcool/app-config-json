@@ -1,0 +1,35 @@
+name: Smart Soft URL Monitor
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+    - cron: '0 2 * * *'
+  push:
+    paths: ['config.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: smartsoft-url-monitor
+  cancel-in-progress: false
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: .monitor-state
+          key: url-monitor-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: url-monitor-v1-
+      - run: pip install requests playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python scripts/url_monitor.py
+        env:
+          DAILY_BROWSER: ${{ github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch' }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          ALERT_TO: contact@smartsoftn.com
