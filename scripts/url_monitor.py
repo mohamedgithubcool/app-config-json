@@ -54,9 +54,22 @@ def notify(lines):
     msg["From"] = user
     msg["To"] = os.environ["ALERT_TO"]
     msg.set_content("\n\n".join(lines))
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30, context=ssl.create_default_context()) as smtp:
-        smtp.login(user, password)
-        smtp.send_message(msg)
+    for port in (587, 465):
+        try:
+            context = ssl.create_default_context()
+            client = smtplib.SMTP("smtp.gmail.com", port, timeout=30) if port == 587 else smtplib.SMTP_SSL("smtp.gmail.com", port, timeout=30, context=context)
+            with client as smtp:
+                if port == 587:
+                    smtp.ehlo()
+                    smtp.starttls(context=context)
+                    smtp.ehlo()
+                smtp.login(user.strip(), password.replace(" ", "").strip())
+                smtp.send_message(msg)
+                print("SMTP alert sent", flush=True)
+                return
+        except (OSError, smtplib.SMTPException) as e:
+            print(f"SMTP port {port}: {type(e).__name__}: {e}", flush=True)
+    raise RuntimeError("SMTP delivery failed on both ports")
 
 def main():
     old = json.loads(STATE.read_text()) if STATE.exists() else {}
@@ -79,7 +92,7 @@ def main():
         previous = old.get(url, {})
         error = results[url]
         browser_error = previous.get("browser_error", "")
-        if DAILY or not previous or error or browser_error:
+        if DAILY or not previous or (error and not previous.get("http_error")):
             browser_error = browser(url)
             if browser_error:
                 time.sleep(10)
@@ -95,8 +108,8 @@ def main():
         status = bool(problem)
         if status != bool(previous.get("problem")):
             alerts.append(f"{'ALERT' if status else 'RECOVERED'}\nApps: {', '.join(names)}\nURL: {url}\nError: {problem or 'None'}")
-        new[url] = {"problem": problem, "browser_error": browser_error}
-        print(f"{', '.join(names)}: {problem or 'OK'}")
+        new[url] = {"problem": problem, "browser_error": browser_error, "http_error": results[url]}
+        print(f"{', '.join(names)}: {problem or 'OK'}", flush=True)
     notify(alerts)
     STATE.parent.mkdir(exist_ok=True)
     STATE.write_text(json.dumps(new, indent=2))
