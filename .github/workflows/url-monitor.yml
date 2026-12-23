@@ -4,7 +4,7 @@ on:
     - cron: '7,37 * * * *'
     - cron: '0 2 * * *'
   push:
-    paths: ['config.json']
+    paths: ['config.json', 'scripts/url_monitor.py', '.github/workflows/url-monitor.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,18 +16,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: .monitor-state
           key: url-monitor-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: url-monitor-v1-
       - run: pip install requests playwright
       - run: python -m playwright install --with-deps chromium
-      - run: python scripts/url_monitor.py
+      - run: python -u scripts/url_monitor.py
         env:
           DAILY_BROWSER: ${{ github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch' }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
