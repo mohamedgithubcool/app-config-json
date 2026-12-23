@@ -1,5 +1,5 @@
 import concurrent.futures as cf
-import json, os, smtplib, ssl, time
+import json, os, base64, time
 from pathlib import Path
 from email.message import EmailMessage
 from urllib.parse import urlsplit
@@ -46,33 +46,29 @@ def browser(url):
 def notify(lines):
     if not lines:
         return
-    user, password = os.getenv("SMTP_USER"), os.getenv("SMTP_PASSWORD")
-    if not user or not password:
-        raise RuntimeError("Configure SMTP_USER and SMTP_PASSWORD in GitHub Actions Secrets")
+    keys = ["GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN"]
+    if not all(os.getenv(k) for k in keys):
+        raise RuntimeError("Configure Gmail OAuth secrets")
+    token = requests.post("https://oauth2.googleapis.com/token", data={
+        "client_id": os.environ[keys[0]], "client_secret": os.environ[keys[1]],
+        "refresh_token": os.environ[keys[2]], "grant_type": "refresh_token"}, timeout=30)
+    if not token.ok:
+        raise RuntimeError(f"Gmail OAuth HTTP {token.status_code}")
     msg = EmailMessage()
     msg["Subject"] = "Smart Soft — URL Monitor"
-    msg["From"] = user
+    msg["From"] = os.environ["ALERT_TO"]
     msg["To"] = os.environ["ALERT_TO"]
     msg.set_content("\n\n".join(lines))
-    for port in (587, 465):
-        try:
-            context = ssl.create_default_context()
-            client = smtplib.SMTP("smtp.gmail.com", port, timeout=30) if port == 587 else smtplib.SMTP_SSL("smtp.gmail.com", port, timeout=30, context=context)
-            with client as smtp:
-                if port == 587:
-                    smtp.ehlo()
-                    smtp.starttls(context=context)
-                    smtp.ehlo()
-                smtp.login(user.strip(), password.replace(" ", "").strip())
-                smtp.send_message(msg)
-                print("SMTP alert sent", flush=True)
-                return
-        except (OSError, smtplib.SMTPException) as e:
-            print(f"SMTP port {port}: {type(e).__name__}: {e}", flush=True)
-    raise RuntimeError("SMTP delivery failed on both ports")
+    result = requests.post("https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        headers={"Authorization": "Bearer " + token.json()["access_token"]},
+        json={"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode()}, timeout=30)
+    if not result.ok:
+        raise RuntimeError(f"Gmail send HTTP {result.status_code}")
+    print("Gmail API alert sent", flush=True)
 
 def main():
     old = json.loads(STATE.read_text()) if STATE.exists() else {}
+    pending = old.pop("__pending__", [])
     try:
         config = json.loads(Path("config.json").read_text())
         if not isinstance(config, dict):
@@ -92,7 +88,8 @@ def main():
         previous = old.get(url, {})
         error = results[url]
         browser_error = previous.get("browser_error", "")
-        if DAILY or not previous or (error and not previous.get("http_error")):
+        checked = DAILY or not previous or (error and not previous.get("http_error"))
+        if checked:
             browser_error = browser(url)
             if browser_error:
                 time.sleep(10)
@@ -101,18 +98,28 @@ def main():
                     time.sleep(20)
                     browser_error = browser(url)
         # A successful browser load can distinguish bot-blocked HTTP probes.
-        if error and not browser_error and not error.startswith("HTTP 429"):
+        if checked and error and not browser_error:
             print(f"HTTP probe warning (browser loaded): {url}: {error}")
             error = ""
         problem = " | ".join(filter(None, [error, browser_error]))
+        ambiguous = any(x in problem for x in ("HTTP 403", "HTTP 429", "HTTP 404")) and not any(x in problem for x in ("HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"))
+        if ambiguous:
+            print(f"INCONCLUSIVE: {url}: {problem}", flush=True)
+            problem = previous.get("problem", "")
         status = bool(problem)
         if status != bool(previous.get("problem")):
             alerts.append(f"{'ALERT' if status else 'RECOVERED'}\nApps: {', '.join(names)}\nURL: {url}\nError: {problem or 'None'}")
         new[url] = {"problem": problem, "browser_error": browser_error, "http_error": results[url]}
         print(f"{', '.join(names)}: {problem or 'OK'}", flush=True)
-    notify(alerts)
     STATE.parent.mkdir(exist_ok=True)
+    new["__pending__"] = list(dict.fromkeys(pending + alerts))
+    STATE.write_text(json.dumps(new, indent=2))
+    notify(new["__pending__"])
+    new["__pending__"] = []
     STATE.write_text(json.dumps(new, indent=2))
 
 if __name__ == "__main__":
-    main()
+    if os.getenv("EMAIL_TEST") == "true":
+        notify(["Gmail API test — Smart Soft URL Monitor"])
+    else:
+        main()
