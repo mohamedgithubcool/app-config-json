@@ -1,8 +1,8 @@
 name: Smart Soft URL Monitor
 on:
   schedule:
-    - cron: '7,37 * * * *'
-    - cron: '0 2 * * *'
+    - cron: '7 6,12,18 * * *'
+    - cron: '7 0 * * *'
   push:
     paths: ['config.json', 'scripts/url_monitor.py', '.github/workflows/url-monitor.yml']
   workflow_dispatch:
@@ -36,7 +36,7 @@ jobs:
         run: python -m playwright install --with-deps chromium
       - run: python -u scripts/url_monitor.py
         env:
-          DAILY_BROWSER: ${{ github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch' }}
+          DAILY_BROWSER: ${{ github.event.schedule == '7 0 * * *' || github.event_name == 'workflow_dispatch' }}
           GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
           GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
           GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
