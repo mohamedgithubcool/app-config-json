@@ -19,7 +19,7 @@ def http(url):
                 if 200 <= r.status_code < 300:
                     return ""
                 error = f"HTTP {r.status_code} {r.reason}; final URL: {r.url}"
-                if r.status_code in (401, 403, 404, 410, 429):
+                if r.status_code in (401, 403, 429):
                     return error + " (no immediate retry)"
         except requests.RequestException as e:
             error = f"{type(e).__name__}: {e}"
@@ -71,7 +71,8 @@ def classify(http_error, browser_error, browser_checked):
     if browser_checked and not browser_error:
         return "OK", ("HTTP probe warning: " + http_error) if http_error else ""
     if h in (404, 410) and browser_checked and b in (404, 410):
-        return "DOWN", detail
+        # Both probes share the GitHub network; a masked 404 is possible.
+        return "INCONCLUSIVE", detail
     if h in (500, 502, 503, 504) and (not browser_checked or b in (500, 502, 503, 504)):
         return "DOWN", detail
     if http_error or (browser_checked and browser_error):
@@ -135,23 +136,20 @@ def main():
         results = dict(zip(groups, pool.map(http, groups)))
     # Reuse the same daily cadence but bound the runtime when several sites are slow.
     browser_results = {}
-    if DAILY:
+    targets = list(groups) if DAILY else [url for url in groups if results[url]]
+    if targets:
         with cf.ThreadPoolExecutor(max_workers=3) as pool:
-            browser_results = dict(zip(groups, pool.map(browser, groups)))
+            browser_results = dict(zip(targets, pool.map(browser, targets)))
     new, alerts = {}, []
     summary = {}
     for url, names in groups.items():
         previous = old.get(url, {})
         error = results[url]
         browser_error = previous.get("browser_error", "")
-        checked = DAILY
+        checked = url in browser_results
         if checked:
             browser_error = browser_results[url]
         observed, detail = classify(error, browser_error if checked else "", checked)
-        # A recent confirmed 404/410 can be re-confirmed by the current HTTP probe.
-        if not checked and status_code(error) in (404, 410) and status_code(browser_error) in (404, 410):
-            if time.time() - previous.get("browser_checked_at", 0) <= 26 * 3600:
-                observed, detail = "DOWN", error + " | previous daily browser: " + browser_error
         previous_confirmed = previous.get("confirmed_status")
         if previous_confirmed not in ("OK", "DOWN"):
             # Migrate old state without treating old ambiguous results as confirmed outages.
@@ -162,8 +160,19 @@ def main():
                 (prior_h in (404, 410) and prior_b in (404, 410))
             ) else "OK"
         confirmed = previous_confirmed
+        # Require fresh failures across separate scheduled runs; never reuse stale browser evidence.
+        streak = 0
+        last_failure = 0
         if observed == "DOWN":
-            confirmed = "DOWN"
+            last_failure = previous.get("last_failure", 0)
+            streak = previous.get("failure_streak", 0)
+            if time.time() - last_failure >= 5 * 3600:
+                streak = (streak if time.time() - last_failure <= 13 * 3600 else 0) + 1
+                last_failure = time.time()
+            if streak >= 3:
+                confirmed = "DOWN"
+            else:
+                observed = "INCONCLUSIVE"
         elif observed == "OK" or (observed == "OK (HTTP only)" and not browser_error):
             confirmed = "OK"
         # Do not report HTTP-only success as recovery after a browser failure.
@@ -172,7 +181,7 @@ def main():
             detail = "HTTP OK; previous daily browser: " + browser_error
         if confirmed != previous_confirmed:
             alerts.append(f"{'ALERT' if confirmed == 'DOWN' else 'RECOVERED'}\nApps: {', '.join(names)}\nURL: {url}\nError: {detail or 'None'}")
-        new[url] = {"problem": detail if confirmed == "DOWN" else "",
+        new[url] = {"failure_streak": streak, "last_failure": last_failure, "problem": detail if confirmed == "DOWN" else "",
                     "confirmed_status": confirmed, "observed_status": observed,
                     "browser_error": browser_error, "http_error": error,
                     "browser_checked_at": time.time() if checked else previous.get("browser_checked_at", 0)}
@@ -180,7 +189,7 @@ def main():
         print(f"{', '.join(names)}: {observed}" + (f" — {detail}" if detail else ""), flush=True)
     print("Summary: " + ", ".join(f"{k}={v}" for k, v in sorted(summary.items())), flush=True)
     STATE.parent.mkdir(exist_ok=True)
-    new["__pending__"] = list(dict.fromkeys(pending + alerts))
+    new["__pending__"] = list(dict.fromkeys([line for line in pending if not (line.startswith("ALERT\n") and any(f"URL: {url}\n" in line and state["observed_status"] != "DOWN" for url, state in new.items()))] + alerts))
     STATE.write_text(json.dumps(new, indent=2))
     try:
         notify(new["__pending__"])
